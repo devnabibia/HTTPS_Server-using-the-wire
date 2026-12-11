@@ -1,14 +1,14 @@
 {
-    "ServerConfig": {
-        "GracefulShutdownTimeoutSec": 10
-    },
-    "DBConfig": {
-        "Username": "temochiapp",
-	    "Password": "temochiapp",
-	    "Host": "localhost",
-	    "DBName": "tenpo",
-	    "SSL": "disable",
-	    "MaxOpenConnections": 10,
-	    "MaxIdleConnections": 10
-    }
+  "ServerConfig": {
+    "GracefulShutdownTimeoutSec": 10
+  },
+  "DBConfig": {
+    "Username": "",
+    "Password": "",
+    "Host": "",
+    "DBName": "tenpo",
+    "SSL": "verify-full",
+    "MaxOpenConnections": 20,
+    "MaxIdleConnections": 10
+  }
 }

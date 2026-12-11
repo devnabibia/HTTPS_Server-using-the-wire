@@ -1,0 +1,36 @@
+name: Go CI
+
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache: false
+      - name: Test HTTP server module
+        working-directory: kikai/http
+        run: go test -race ./...
+      - name: Test daemon module
+        working-directory: kikai/daemon
+        run: go test -race ./...
+      - name: Test SQL module
+        working-directory: kikai/sql
+        run: go test -race ./...
+      - name: Test and build application
+        working-directory: temochi_impl
+        run: |
+          go test ./...
+          go build ./...
+      - name: Build production container
+        run: docker build -f Dockerfile -t temochi-api:ci .
