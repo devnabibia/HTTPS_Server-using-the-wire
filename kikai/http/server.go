@@ -2,8 +2,8 @@ package http
 
 import (
 	"context"
-	"crypto/tls"
 	"crypto/subtle"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -32,7 +32,12 @@ type Server struct {
 	rateBuckets     map[string]rateBucket
 }
 
-type rateBucket struct {\n\twindow time.Time\n\tcount int\n}\n\ntype ServerConfig struct {
+type rateBucket struct {
+	window time.Time
+	count  int
+}
+
+type ServerConfig struct {
 	GracefulShutdownTimeoutSec uint8
 	ReadTimeoutSec             uint16
 	ReadHeaderTimeoutSec       uint16
@@ -54,16 +59,10 @@ func NewHTTPServer(config ServerConfig) *Server {
 		port = DEFAULT_HTTP_SERVER_PORT
 	}
 
-	shutdownTimeout := secondsOrDefault(config.GracefulShutdownTimeoutSec, 10)
-	readTimeout := secondsOrDefault(config.ReadTimeoutSec, 15)
-	readHeaderTimeout := secondsOrDefault(config.ReadHeaderTimeoutSec, 5)
-	writeTimeout := secondsOrDefault(config.WriteTimeoutSec, 30)
-	idleTimeout := secondsOrDefault(config.IdleTimeoutSec, 60)
 	maxHeaderBytes := config.MaxHeaderBytes
 	if maxHeaderBytes <= 0 {
 		maxHeaderBytes = 1 << 20
 	}
-
 	router := httprouter.New()
 	router.GET("/healthz", func(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
 		writeHealth(w, http.StatusOK, "ok")
@@ -78,24 +77,35 @@ func NewHTTPServer(config ServerConfig) *Server {
 	srv := &http.Server{
 		Addr:              net.JoinHostPort("0.0.0.0", port),
 		Handler:           securityHeaders(requestMetadata(router)),
-		ReadTimeout:       readTimeout,
-		ReadHeaderTimeout: readHeaderTimeout,
-		WriteTimeout:      writeTimeout,
-		IdleTimeout:       idleTimeout,
+		ReadTimeout:       secondsOrDefault(config.ReadTimeoutSec, 15),
+		ReadHeaderTimeout: secondsOrDefault(config.ReadHeaderTimeoutSec, 5),
+		WriteTimeout:      secondsOrDefault(config.WriteTimeoutSec, 30),
+		IdleTimeout:       secondsOrDefault(config.IdleTimeoutSec, 60),
 		MaxHeaderBytes:    maxHeaderBytes,
 	}
+	minTLS := uint16(tls.VersionTLS12)
 	if os.Getenv("TLS_MIN_VERSION") == "1.3" {
-		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13}
-	} else {
-		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		minTLS = tls.VersionTLS13
 	}
+	srv.TLSConfig = &tls.Config{MinVersion: minTLS}
 
+	rateLimit := 120
+	if configured := os.Getenv("API_RATE_LIMIT_PER_MINUTE"); configured != "" {
+		if n, err := strconv.Atoi(configured); err == nil && n > 0 && n <= 10000 {
+			rateLimit = n
+		} else {
+			slog.Warn("invalid API_RATE_LIMIT_PER_MINUTE; using default", "value", configured)
+		}
+	}
 	return &Server{
 		httpServer:      srv,
 		router:          router,
-		shutdownTimeout: shutdownTimeout,
+		shutdownTimeout: secondsOrDefault(config.GracefulShutdownTimeoutSec, 10),
 		certFile:        os.Getenv("TLS_CERT_FILE"),
 		keyFile:         os.Getenv("TLS_KEY_FILE"),
+		apiToken:        []byte(os.Getenv("API_BEARER_TOKEN")),
+		rateLimit:       rateLimit,
+		rateBuckets:     make(map[string]rateBucket),
 	}
 }
 
@@ -136,21 +146,18 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// Start serves TLS directly when TLS_CERT_FILE and TLS_KEY_FILE are set.
-// When TLS is terminated by a trusted hosting platform or reverse proxy,
-// leave both unset and expose the service only through that HTTPS ingress.
+// Start serves TLS directly when certificate and key paths are configured.
+// Otherwise HTTPS must be terminated by a trusted hosting ingress.
 func (ths *Server) Start() error {
-	slog.Info("starting HTTP server", "address", ths.httpServer.Addr)
 	if (ths.certFile == "") != (ths.keyFile == "") {
 		return errors.New("TLS_CERT_FILE and TLS_KEY_FILE must be configured together")
 	}
-
+	slog.Info("starting HTTP server", "address", ths.httpServer.Addr)
 	var err error
 	if ths.certFile != "" {
-		slog.Info("TLS enabled on application server")
 		err = ths.httpServer.ListenAndServeTLS(ths.certFile, ths.keyFile)
 	} else {
-		slog.Info("TLS is expected to be terminated by the hosting platform ingress")
+		slog.Info("TLS must be terminated by the hosting platform ingress")
 		err = ths.httpServer.ListenAndServe()
 	}
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -170,7 +177,59 @@ func (ths *Server) Stop() error {
 	return nil
 }
 
-// AddRoute registers an API route with request metadata and JSON defaults.
+func (ths *Server) protect(handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(ths.apiToken) > 0 {
+			auth := r.Header.Get("Authorization")
+			provided := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+			if !strings.HasPrefix(auth, "Bearer ") ||
+				subtle.ConstantTimeCompare([]byte(provided), ths.apiToken) != 1 {
+				w.Header().Set("WWW-Authenticate", "Bearer")
+				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+		}
+		if !ths.allowRequest(r.RemoteAddr) {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, `{"error":"rate limit exceeded"}`, http.StatusTooManyRequests)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
+		handler.ServeHTTP(w, r)
+	})
+}
+
+// Uses RemoteAddr and deliberately ignores client-supplied forwarded headers.
+// Configure rate limiting at the trusted ingress as well when running behind a proxy.
+func (ths *Server) allowRequest(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	now := time.Now()
+	ths.rateMu.Lock()
+	defer ths.rateMu.Unlock()
+	bucket := ths.rateBuckets[host]
+	if bucket.window.IsZero() || now.Sub(bucket.window) >= time.Minute {
+		bucket = rateBucket{window: now}
+	}
+	if bucket.count >= ths.rateLimit {
+		ths.rateBuckets[host] = bucket
+		return false
+	}
+	bucket.count++
+	ths.rateBuckets[host] = bucket
+	if len(ths.rateBuckets) > 10000 {
+		for key, value := range ths.rateBuckets {
+			if now.Sub(value.window) >= 2*time.Minute {
+				delete(ths.rateBuckets, key)
+			}
+		}
+	}
+	return true
+}
+
+// AddRoute registers an authenticated, rate-limited API route with JSON defaults.
 func (ths *Server) AddRoute(method string, path string, handlerName string, handler http.Handler) {
 	newHandler := func(h http.Handler) httprouter.Handle {
 		return func(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
@@ -183,7 +242,7 @@ func (ths *Server) AddRoute(method string, path string, handlerName string, hand
 				slog.String("handler", handlerName))
 			h.ServeHTTP(w, r.WithContext(ctx))
 		}
-	}(handler)
+	}(ths.protect(handler))
 
 	switch method {
 	case http.MethodPost:
