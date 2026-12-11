@@ -100,7 +100,7 @@ func NewHTTPServer(config ServerConfig) *Server {
 	return &Server{
 		httpServer:      srv,
 		router:          router,
-		shutdownTimeout: secondsOrDefault(config.GracefulShutdownTimeoutSec, 10),
+		shutdownTimeout: secondsOrDefault(uint16(config.GracefulShutdownTimeoutSec), 10),
 		certFile:        os.Getenv("TLS_CERT_FILE"),
 		keyFile:         os.Getenv("TLS_KEY_FILE"),
 		apiToken:        []byte(os.Getenv("API_BEARER_TOKEN")),
