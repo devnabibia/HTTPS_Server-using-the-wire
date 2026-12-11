@@ -30,7 +30,6 @@ type Server struct {
 	rateLimit       int
 	rateMu          sync.Mutex
 	rateBuckets     map[string]rateBucket
-	readyCheck      func(context.Context) error
 }
 
 type rateBucket struct {
