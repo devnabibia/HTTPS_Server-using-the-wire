@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -119,7 +120,7 @@ func secondsOrDefault(value uint16, fallback int) time.Duration {
 func writeHealth(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_, _ = fmt.Fprintf(w, `{"status":%q}\n`, message)
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": message})
 }
 
 func requestMetadata(next http.Handler) http.Handler {
@@ -177,6 +178,12 @@ func (ths *Server) Stop() error {
 	return nil
 }
 
+func writeJSONError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+
 func (ths *Server) protect(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(ths.apiToken) > 0 {
@@ -185,13 +192,13 @@ func (ths *Server) protect(handler http.Handler) http.Handler {
 			if !strings.HasPrefix(auth, "Bearer ") ||
 				subtle.ConstantTimeCompare([]byte(provided), ths.apiToken) != 1 {
 				w.Header().Set("WWW-Authenticate", "Bearer")
-				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
 		}
 		if !ths.allowRequest(r.RemoteAddr) {
 			w.Header().Set("Retry-After", "60")
-			http.Error(w, `{"error":"rate limit exceeded"}`, http.StatusTooManyRequests)
+			writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
@@ -209,7 +216,10 @@ func (ths *Server) allowRequest(remoteAddr string) bool {
 	now := time.Now()
 	ths.rateMu.Lock()
 	defer ths.rateMu.Unlock()
-	bucket := ths.rateBuckets[host]
+	bucket, exists := ths.rateBuckets[host]
+	if !exists && len(ths.rateBuckets) >= 10000 {
+		return false
+	}
 	if bucket.window.IsZero() || now.Sub(bucket.window) >= time.Minute {
 		bucket = rateBucket{window: now}
 	}
