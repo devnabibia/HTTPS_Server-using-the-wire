@@ -8,7 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"syscall"\n\t"sync"
+	"sync"
+	"syscall"
 )
 
 type Component interface {
@@ -18,9 +19,8 @@ type Component interface {
 }
 
 // Run initializes the service before registering process signals, then performs
-// one graceful shutdown when Start exits or SIGINT/SIGTERM is received.
+// exactly one graceful shutdown when Start exits or a termination signal arrives.
 func Run(component Component, config interface{}) {
-	ctx := context.Background()
 	envMode := os.Getenv("ENV_MODE")
 	if !isValidEnvMode(envMode) {
 		slog.Error("invalid environment mode", "ENV_MODE", envMode)
@@ -39,27 +39,30 @@ func Run(component Component, config interface{}) {
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(signals)
 	stopped := make(chan struct{})
+	cancelSignalWait := make(chan struct{})
+	var stopOnce sync.Once
+	shutdown := func() {
+		stopOnce.Do(func() {
+			if err := component.Stop(); err != nil {
+				slog.Error("failed to stop service", "cause", err)
+			}
+			close(stopped)
+		})
+	}
 	go func() {
-		sig := <-signals
-		slog.Info("received shutdown signal", "signal", sig.String())
-		if err := component.Stop(); err != nil {
-			slog.Error("failed to stop service", "cause", err)
+		select {
+		case sig := <-signals:
+			slog.Info("received shutdown signal", "signal", sig.String())
+			shutdown()
+		case <-cancelSignalWait:
 		}
-		close(stopped)
 	}()
 
 	slog.Info("starting service", "ENV_MODE", envMode)
 	if err := component.Start(); err != nil {
 		slog.Error("service stopped with an error", "cause", err)
-		select {
-		case <-stopped:
-			// Signal handler already initiated shutdown.
-		default:
-			if stopErr := component.Stop(); stopErr != nil {
-				slog.Error("failed to stop service after startup error", "cause", stopErr)
-			}
-			close(stopped)
-		}
+		shutdown()
+		close(cancelSignalWait)
 	}
 	<-stopped
 	slog.Info("service stopped gracefully")
@@ -89,34 +92,4 @@ func loadConfig(config interface{}, envMode string) error {
 		return fmt.Errorf("failed parsing config: %w", err)
 	}
 	return nil
-}	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(signals)
-	stopped := make(chan struct{})
-	cancelSignalWait := make(chan struct{})
-	var stopOnce sync.Once
-	shutdown := func() {
-		stopOnce.Do(func() {
-			if err := component.Stop(); err != nil {
-				slog.Error("failed to stop service", "cause", err)
-			}
-			close(stopped)
-		})
-	}
-	go func() {
-		select {
-		case sig := <-signals:
-			slog.Info("received shutdown signal", "signal", sig.String())
-			shutdown()
-		case <-cancelSignalWait:
-			return
-		}
-	}()
-
-	slog.Info("starting service", "ENV_MODE", envMode)
-	if err := component.Start(); err != nil {
-		slog.Error("service stopped with an error", "cause", err)
-		shutdown()
-		close(cancelSignalWait)
-	}
-	<-stopped
+}
