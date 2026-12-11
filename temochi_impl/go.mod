@@ -3,6 +3,7 @@ module github.com/bagusbpg/tenpo/temochi_impl
 go 1.21.0
 
 replace github.com/bagusbpg/tenpo/kikai/http => ../kikai/http
+replace github.com/bagusbpg/tenpo/kikai/sql => ../kikai/sql
 
 require (
 	github.com/DATA-DOG/go-sqlmock v1.5.0
