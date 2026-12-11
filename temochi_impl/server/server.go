@@ -42,6 +42,9 @@ func (ths *component) Init(appConfig interface{}) error {
 	applyEnv("DB_NAME", &ths.config.DBConfig.DBName)
 	applyEnv("DB_SSLMODE", &ths.config.DBConfig.SSL)
 	if strings.EqualFold(os.Getenv("ENV_MODE"), "prod") {
+		if len(os.Getenv("API_BEARER_TOKEN")) < 32 {
+			return fmt.Errorf("API_BEARER_TOKEN must contain at least 32 characters in production")
+		}
 		if ths.config.DBConfig.Password == "" || ths.config.DBConfig.Host == "" {
 			return fmt.Errorf("DB_PASSWORD and DB_HOST must be configured in production")
 		}
