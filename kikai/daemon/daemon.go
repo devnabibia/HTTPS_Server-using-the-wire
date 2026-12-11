@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"syscall"
+	"syscall"\n\t"sync"
 )
 
 type Component interface {
@@ -89,4 +89,34 @@ func loadConfig(config interface{}, envMode string) error {
 		return fmt.Errorf("failed parsing config: %w", err)
 	}
 	return nil
-}
+}	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	stopped := make(chan struct{})
+	cancelSignalWait := make(chan struct{})
+	var stopOnce sync.Once
+	shutdown := func() {
+		stopOnce.Do(func() {
+			if err := component.Stop(); err != nil {
+				slog.Error("failed to stop service", "cause", err)
+			}
+			close(stopped)
+		})
+	}
+	go func() {
+		select {
+		case sig := <-signals:
+			slog.Info("received shutdown signal", "signal", sig.String())
+			shutdown()
+		case <-cancelSignalWait:
+			return
+		}
+	}()
+
+	slog.Info("starting service", "ENV_MODE", envMode)
+	if err := component.Start(); err != nil {
+		slog.Error("service stopped with an error", "cause", err)
+		shutdown()
+		close(cancelSignalWait)
+	}
+	<-stopped
