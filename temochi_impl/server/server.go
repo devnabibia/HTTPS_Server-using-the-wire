@@ -3,6 +3,8 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"strings"
 
 	tenpoHttp "github.com/bagusbpg/tenpo/kikai/http"
 	tenpoSql "github.com/bagusbpg/tenpo/kikai/sql"
@@ -25,6 +27,26 @@ func New() *component {
 
 func (ths *component) Init(appConfig interface{}) error {
 	ths.config = appConfig.(*config.Config)
+	// Environment variables override file-based database settings. Production
+	// credentials must be supplied by the deployment secret manager.
+	applyEnv := func(key string, target *string) {
+		if value, ok := os.LookupEnv(key); ok {
+			*target = strings.TrimSpace(value)
+		}
+	}
+	applyEnv("DB_USER", &ths.config.DBConfig.Username)
+	applyEnv("DB_PASSWORD", &ths.config.DBConfig.Password)
+	applyEnv("DB_HOST", &ths.config.DBConfig.Host)
+	applyEnv("DB_NAME", &ths.config.DBConfig.DBName)
+	applyEnv("DB_SSLMODE", &ths.config.DBConfig.SSL)
+	if strings.EqualFold(os.Getenv("ENV_MODE"), "prod") {
+		if ths.config.DBConfig.Password == "" || ths.config.DBConfig.Host == "" {
+			return fmt.Errorf("DB_PASSWORD and DB_HOST must be configured in production")
+		}
+		if ths.config.DBConfig.SSL == "" || ths.config.DBConfig.SSL == "disable" {
+			return fmt.Errorf("DB_SSLMODE must enable TLS in production (for example verify-full)")
+		}
+	}
 	ths.server = tenpoHttp.NewHTTPServer(ths.config.ServerConfig)
 
 	db, err := tenpoSql.NewClient(ths.config.DBConfig)
