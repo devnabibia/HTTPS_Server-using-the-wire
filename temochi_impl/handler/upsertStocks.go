@@ -44,7 +44,7 @@ func (ths handler) UpsertStocks() http.HandlerFunc {
 			err = fmt.Errorf("failed at service.UpsertStocks: %v", err)
 			tenpoLog.Error(r.Context(), err)
 
-			if strings.Contains(err.Error(), "failed validating channel stock") {
+			if strings.Contains(err.Error(), "failed to validate channel stock") || strings.Contains(err.Error(), "failed validating channel stock") {
 				w.WriteHeader(http.StatusBadRequest)
 				json.NewEncoder(w).Encode(map[string]interface{}{
 					"data": res,
