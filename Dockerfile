@@ -1,6 +1,7 @@
 FROM golang:1.23-alpine AS build
 WORKDIR /src
 COPY kikai/http ./kikai/http
+COPY kikai/daemon ./kikai/daemon
 COPY kikai/sql ./kikai/sql
 COPY temochi_impl ./temochi_impl
 WORKDIR /src/temochi_impl
