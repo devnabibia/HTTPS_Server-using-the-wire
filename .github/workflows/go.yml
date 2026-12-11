@@ -17,10 +17,20 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.23"
-          cache-dependency-path: temochi_impl/go.sum
-      - name: Test application
+          cache: false
+      - name: Test HTTP server module
+        working-directory: kikai/http
+        run: go test -race ./...
+      - name: Test daemon module
+        working-directory: kikai/daemon
+        run: go test -race ./...
+      - name: Test SQL module
+        working-directory: kikai/sql
+        run: go test -race ./...
+      - name: Test and build application
         working-directory: temochi_impl
-        run: go test ./...
-      - name: Build application
-        working-directory: temochi_impl
-        run: go build ./...
+        run: |
+          go test ./...
+          go build ./...
+      - name: Build production container
+        run: docker build -f Dockerfile -t temochi-api:ci .
