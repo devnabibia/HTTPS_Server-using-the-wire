@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 type component struct {
 	config *config.Config
 	server *tenpoHttp.Server
+	db     *sql.DB
 }
 
 func New() *component {
@@ -54,6 +56,7 @@ func (ths *component) Init(appConfig interface{}) error {
 		return fmt.Errorf("failed to open database connection: %s", err.Error())
 	}
 
+	ths.db = db
 	repository := repository.New(db)
 	service := service.New(repository)
 	validator := validator.New()
@@ -77,9 +80,15 @@ func (ths component) Start() error {
 }
 
 func (ths component) Stop() error {
-	if err := ths.server.Stop(); err != nil {
-		return fmt.Errorf("failed to stop http server: %s", err.Error())
+	if ths.server != nil {
+		if err := ths.server.Stop(); err != nil {
+			return fmt.Errorf("failed to stop HTTP server: %w", err)
+		}
 	}
-
+	if ths.db != nil {
+		if err := ths.db.Close(); err != nil {
+			return fmt.Errorf("failed to close database: %w", err)
+		}
+	}
 	return nil
 }
