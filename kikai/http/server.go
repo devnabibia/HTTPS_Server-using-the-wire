@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"crypto/tls"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,8 @@ import (
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,9 +26,13 @@ type Server struct {
 	shutdownTimeout time.Duration
 	certFile        string
 	keyFile         string
+	apiToken        []byte
+	rateLimit       int
+	rateMu          sync.Mutex
+	rateBuckets     map[string]rateBucket
 }
 
-type ServerConfig struct {
+type rateBucket struct {\n\twindow time.Time\n\tcount int\n}\n\ntype ServerConfig struct {
 	GracefulShutdownTimeoutSec uint8
 	ReadTimeoutSec             uint16
 	ReadHeaderTimeoutSec       uint16
